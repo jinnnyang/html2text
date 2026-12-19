@@ -81,7 +81,7 @@ function stringifyNode(node: MdNode, ctx: StringifyContext): string {
     }
 
     case "inlineCode":
-      return `\`${node.value}\``;
+      return stringifyInlineCode(node.value);
 
     case "code": {
       const lang = node.lang || "";
@@ -306,43 +306,78 @@ function stringifyTable(table: MdTable, ctx: StringifyContext): string {
   return result.trimEnd();
 }
 
+function formatYamlString(value: string): string {
+  const plainSafe =
+    value.length > 0 &&
+    value === value.trim() &&
+    /^[A-Za-z0-9\u00A0-\uFFFF]/.test(value) &&
+    !/[:\"'`{}[\],&*!|>%@#\\\n\r\t]/.test(value);
+  return plainSafe ? value : JSON.stringify(value);
+}
+
+function yamlScalar(value: unknown): string {
+  if (typeof value === "string") return formatYamlString(value);
+  if (value === null) return "null";
+  if (
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint"
+  ) {
+    return String(value);
+  }
+  return JSON.stringify(value);
+}
+
+function stringifyInlineCode(value: string): string {
+  const runs = value.match(/`+/g) ?? [];
+  const longest = runs.reduce((max, run) => Math.max(max, run.length), 0);
+  const fence = "`".repeat(longest + 1);
+  const needsPad =
+    value.trim() !== "" &&
+    (value.startsWith("`") ||
+      value.endsWith("`") ||
+      value.startsWith(" ") ||
+      value.endsWith(" "));
+  const pad = needsPad ? " " : "";
+  return `${fence}${pad}${value}${pad}${fence}`;
+}
+
 /**
- * Basic YAML stringifier for Front Matter.
- * Supports primitives, arrays, and flat objects.
+ * YAML stringifier for Front Matter.
+ * Supports primitives, arrays, and flat objects; strings are safely quoted/escaped.
  */
 function stringifyYaml(node: MdYaml): string {
   if (typeof node.value === "string") {
     return `---\n${node.value.trim()}\n---`;
   }
 
-  let yaml = "---\n";
-  const obj = node.value;
-  for (const key in obj) {
-    if (Object.prototype.hasOwnProperty.call(obj, key)) {
-      const val = obj[key];
-      if (typeof val === "string") {
-        // If string contains newlines or special chars, wrap in quotes
-        if (val.includes("\n") || val.includes(":")) {
-          yaml += `${key}: "${val.replace(/"/g, '\\"')}"\n`;
-        } else {
-          yaml += `${key}: ${val}\n`;
-        }
-      } else if (Array.isArray(val)) {
-        yaml += `${key}:\n`;
-        val.forEach((item) => {
-          yaml += `  - ${item}\n`;
-        });
-      } else if (typeof val === "object" && val !== null) {
-        yaml += `${key}:\n`;
-        const subObj = val as Record<string, unknown>;
-        for (const subKey in subObj) {
-          yaml += `  ${subKey}: ${subObj[subKey]}\n`;
-        }
+  const lines = ["---"];
+  for (const [key, val] of Object.entries(node.value)) {
+    if (val === undefined) continue;
+    const safeKey = formatYamlString(key);
+    if (Array.isArray(val)) {
+      if (val.length === 0) {
+        lines.push(`${safeKey}: []`);
       } else {
-        yaml += `${key}: ${val}\n`;
+        lines.push(`${safeKey}:`);
+        for (const item of val) {
+          lines.push(`  - ${yamlScalar(item)}`);
+        }
       }
+    } else if (val !== null && typeof val === "object") {
+      const entries = Object.entries(val as Record<string, unknown>);
+      if (entries.length === 0) {
+        lines.push(`${safeKey}: {}`);
+      } else {
+        lines.push(`${safeKey}:`);
+        for (const [subKey, subVal] of entries) {
+          lines.push(`  ${formatYamlString(subKey)}: ${yamlScalar(subVal)}`);
+        }
+      }
+    } else {
+      lines.push(`${safeKey}: ${yamlScalar(val)}`);
     }
   }
-  yaml += "---";
-  return yaml;
+  lines.push("---");
+  return lines.join("\n");
 }
