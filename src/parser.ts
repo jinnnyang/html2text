@@ -98,20 +98,24 @@ export function parseHtml(html: string): HtmlNode[] {
     }
 
     // 5. Handle Opening Tag <tag attr="value">
-    const tagMatch = html.slice(cursor).match(/^<([a-zA-Z0-9\-]+)([^>]*)>/);
-    if (!tagMatch) {
+    const tagNameMatch = html.slice(cursor).match(/^<([a-zA-Z0-9\-]+)(?=[\s/>])/);
+    if (!tagNameMatch) {
       // Not a valid tag, treat '<' as text
       currentParent().children.push({ type: 'text', content: '<' });
       cursor++;
       continue;
     }
 
-    const [fullMatch, rawTag, rawAttrs] = tagMatch;
-    if (!rawTag || rawAttrs === undefined) {
+    const rawTag = tagNameMatch[1];
+    const attrsStart = cursor + tagNameMatch[0].length;
+    const tagEnd = findTagEnd(html, attrsStart);
+    if (!rawTag || tagEnd === -1) {
       currentParent().children.push({ type: 'text', content: '<' });
       cursor++;
       continue;
     }
+    const fullMatch = html.slice(cursor, tagEnd + 1);
+    const rawAttrs = html.slice(attrsStart, tagEnd);
     const tag = rawTag.toLowerCase();
     
     // Ignore <script> and <style> content entirely
@@ -153,6 +157,24 @@ export function parseHtml(html: string): HtmlNode[] {
   // Flatten the raw HTML text (handles cases where spacing around block elements might be tricky,
   // but we'll do real whitespace normalization in the transformer).
   return root.children;
+}
+
+/**
+ * Finds the closing `>` of an opening tag, ignoring `>` inside quoted attributes.
+ */
+function findTagEnd(html: string, start: number): number {
+  let quote: string | null = null;
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i;
+    }
+  }
+  return -1;
 }
 
 /**

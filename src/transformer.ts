@@ -74,22 +74,18 @@ function transformNode(node: HtmlNode): MdNode | MdNode[] | null {
       };
 
     case "div": {
-      // MediaWiki syntax-highlighted code blocks:
-      // <div class="mw-highlight mw-highlight-lang-java"><pre>...spans...</pre></div>
-      // The language lives on the div's class, not on a <code> element.
+      // Syntax-highlighted code wrappers:
+      //   MediaWiki: <div class="mw-highlight mw-highlight-lang-java"><pre>...</pre></div>
+      //   Rouge:     <div class="language-powershell highlighter-rouge"><div class="highlight"><pre>...</pre></div></div>
+      // The language lives on the wrapper's class, not on a <code> element.
       const divClass = attrs["class"] || "";
-      const langMatch = divClass.match(/mw-highlight-lang-([a-zA-Z0-9\-]+)/);
+      const langMatch = divClass.match(
+        /(?:^|\s)(?:mw-highlight-lang-|language-)([^\s]+)/,
+      );
       if (langMatch) {
-        const pre = children.find(
-          (c): c is HtmlElement =>
-            c.type === "element" && (c as HtmlElement).tag === "pre",
-        );
+        const pre = findFirstElement(children, "pre");
         if (pre) {
-          return {
-            type: "code",
-            lang: langMatch[1] || "",
-            value: extractRawText(pre.children).trim(),
-          } as MdCodeBlock;
+          return extractCodeBlock(pre, langMatch[1] || "");
         }
       }
       return transformNodes(children);
@@ -149,34 +145,16 @@ function transformNode(node: HtmlNode): MdNode | MdNode[] | null {
         value: extractRawText(children),
       };
 
-    case "pre": {
-      // Check if it's <pre><code>...</code></pre>
-      let lang = "";
-      let codeText = "";
+    case "pre":
+      return extractCodeBlock(node as HtmlElement);
 
-      const firstChild = children[0];
-      if (
-        children.length === 1 &&
-        firstChild &&
-        firstChild.type === "element" &&
-        firstChild.tag === "code"
-      ) {
-        const codeElement = firstChild as HtmlElement;
-        const className = codeElement.attrs["class"] || "";
-        const match = className.match(/language-([a-zA-Z0-9\-]+)/);
-        if (match) {
-          lang = match[1] || "";
-        }
-        codeText = extractRawText(codeElement.children).trim();
-      } else {
-        codeText = extractRawText(children).trim();
+    case "input": {
+      // Render checkboxes inside list items as GFM task-list markers.
+      if ((attrs["type"] || "").toLowerCase() === "checkbox") {
+        const checked = Object.prototype.hasOwnProperty.call(attrs, "checked");
+        return { type: "text", value: checked ? "[x]" : "[ ]" };
       }
-
-      return {
-        type: "code",
-        lang,
-        value: codeText,
-      } as MdCodeBlock;
+      return null;
     }
 
     // --- Links & Images ---
@@ -208,11 +186,19 @@ function transformNode(node: HtmlNode): MdNode | MdNode[] | null {
         ) as MdListItem[],
       } as MdList;
 
-    case "li":
+    case "li": {
+      const itemChildren = transformNodes(children);
+      const marker = itemChildren[0];
+      if (marker && marker.type === "text" && /^\[[ x]\]$/.test(marker.value)) {
+        marker.value += " ";
+        const next = itemChildren[1];
+        if (next && next.type === "text") next.value = next.value.trimStart();
+      }
       return {
         type: "listItem",
-        children: transformNodes(children),
+        children: itemChildren,
       };
+    }
 
     // --- Definition Lists ---
     case "dl":
@@ -259,6 +245,54 @@ function transformNode(node: HtmlNode): MdNode | MdNode[] | null {
       // Unknown tags (span, etc.): just pass through their children
       return transformNodes(children);
   }
+}
+
+function findFirstElement(
+  nodes: HtmlNode[],
+  tag: string,
+): HtmlElement | undefined {
+  for (const node of nodes) {
+    if (node.type === "element") {
+      if (node.tag === tag) return node;
+      const found = findFirstElement(node.children, tag);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+function normalizeCodeText(text: string): string {
+  const normalized = text.replace(/\r\n?/g, "\n");
+  return normalized.replace(/^\n/, "").replace(/\n$/, "");
+}
+
+function extractCodeBlock(
+  pre: HtmlElement,
+  wrapperLang: string = "",
+): MdCodeBlock {
+  const codeElement = pre.children.find(
+    (c): c is HtmlElement => c.type === "element" && c.tag === "code",
+  );
+  const onlyCodeElement =
+    codeElement !== undefined &&
+    pre.children.every(
+      (c) =>
+        c === codeElement ||
+        (c.type === "text" && c.content.trim() === ""),
+    );
+  const className =
+    codeElement?.attrs["class"] || pre.attrs["class"] || "";
+  const langMatch = className.match(/(?:^|\s)language-([^\s]+)/);
+  const lang = wrapperLang || (langMatch ? langMatch[1] || "" : "");
+  const codeText =
+    onlyCodeElement && codeElement
+      ? extractRawText(codeElement.children)
+      : extractRawText(pre.children);
+  return {
+    type: "code",
+    lang,
+    value: normalizeCodeText(codeText),
+  } as MdCodeBlock;
 }
 
 /**
