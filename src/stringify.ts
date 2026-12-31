@@ -310,6 +310,21 @@ function stringifyTable(table: MdTable, ctx: StringifyContext): string {
  * Basic YAML stringifier for Front Matter.
  * Supports primitives, arrays, and flat objects.
  */
+function formatYamlString(val: string): string {
+  // Quote with JSON escaping when the value could break a YAML plain scalar.
+  // JSON string escapes are valid in YAML double-quoted scalars and correctly
+  // escape backslashes (e.g. Windows paths), quotes, and newlines.
+  if (
+    val === "" ||
+    /[\n\r\t\\"]/.test(val) ||
+    val.includes(":") ||
+    /^[\s\-?:,\[\]{}#&*!|>'"%@`]/.test(val)
+  ) {
+    return JSON.stringify(val);
+  }
+  return val;
+}
+
 function stringifyYaml(node: MdYaml): string {
   if (typeof node.value === "string") {
     return `---\n${node.value.trim()}\n---`;
@@ -321,22 +336,22 @@ function stringifyYaml(node: MdYaml): string {
     if (Object.prototype.hasOwnProperty.call(obj, key)) {
       const val = obj[key];
       if (typeof val === "string") {
-        // If string contains newlines or special chars, wrap in quotes
-        if (val.includes("\n") || val.includes(":")) {
-          yaml += `${key}: "${val.replace(/"/g, '\\"')}"\n`;
-        } else {
-          yaml += `${key}: ${val}\n`;
-        }
+        yaml += `${key}: ${formatYamlString(val)}\n`;
       } else if (Array.isArray(val)) {
-        yaml += `${key}:\n`;
-        val.forEach((item) => {
-          yaml += `  - ${item}\n`;
-        });
+        if (val.length === 0) {
+          yaml += `${key}: []\n`;
+        } else {
+          yaml += `${key}:\n`;
+          val.forEach((item) => {
+            yaml += `  - ${formatYamlString(String(item))}\n`;
+          });
+        }
       } else if (typeof val === "object" && val !== null) {
         yaml += `${key}:\n`;
         const subObj = val as Record<string, unknown>;
         for (const subKey in subObj) {
-          yaml += `  ${subKey}: ${subObj[subKey]}\n`;
+          const subVal = subObj[subKey];
+          yaml += `  ${subKey}: ${typeof subVal === "string" ? formatYamlString(subVal) : subVal}\n`;
         }
       } else {
         yaml += `${key}: ${val}\n`;
